@@ -80,11 +80,11 @@
 /*
  * Etappenbuch-Widget: liest die GPX-Datei „Gesamte Rallye“ aus der App (jeder Tag ist ein <trk>)
  * und zeigt wählbare Tage auf der Karte mit Kennzahlen und Höhenprofil.
- * Einstellungen per Adresse: index.html?gpx=rallye.gpx&titel=Meine%20Rallye
+ * Einstellungen in config.json ({"titel": …, "karte": "60,13,4", "gpx": …}) oder per Adresse ?titel=…
  */
 const params = new URLSearchParams(location.search);
-const GPX_URL = params.get("gpx") || "rallye.gpx";
-const TITLE = params.get("titel");
+// Einstellungen: Adresse (?titel=…) geht vor config.json, config.json vor den Vorgaben
+let GPX_URL = "rallye.gpx", TITLE = null, KARTE = "";
 
 // Tagesfarben wie in der App (DayColors)
 const COLORS = ["#FFC400", "#00E5FF", "#FF4081", "#76FF03", "#FF9100", "#B388FF", "#FFFFFF", "#18FFFF", "#FFEA00", "#FF6E40"];
@@ -353,7 +353,7 @@ function showWaiting() {
   // Karte nur als Hintergrund: nicht verschiebbar, Ausschnitt per ?karte=Breite,Länge,Zoom
   map.dragging.disable(); map.scrollWheelZoom.disable(); map.doubleClickZoom.disable();
   map.touchZoom.disable(); map.boxZoom.disable(); map.keyboard.disable();
-  const v = (params.get("karte") || "").split(",").map(Number);
+  const v = String(KARTE || "").split(",").map(Number);
   if (v.length === 3 && v.every(isFinite)) map.setView([v[0], v[1]], v[2], { animate: false });
   else map.setView([60, 13], 4, { animate: false });
   if (TITLE) $("title").textContent = TITLE;
@@ -374,6 +374,15 @@ async function init() {
   cv.addEventListener("touchstart", onProfileMove, { passive: true });
   cv.addEventListener("mouseleave", onProfileLeave);
   window.addEventListener("resize", drawProfile);
+  // config.json (optional) – so lassen sich Titel usw. auf GitHub ändern, ohne den Einbau-Code anzufassen
+  let cfg = {};
+  try {
+    const r = await fetch("config.json?v=" + Date.now());
+    if (r.ok) cfg = await r.json();
+  } catch (e) { /* ohne config.json weiter */ }
+  GPX_URL = params.get("gpx") || cfg.gpx || "rallye.gpx";
+  TITLE = params.get("titel") || cfg.titel || null;
+  KARTE = params.get("karte") || cfg.karte || "";
   try {
     // Zeitstempel anhängen, damit Browser die tägliche neue Datei nicht aus dem Cache nehmen
     const res = await fetch(GPX_URL + (GPX_URL.includes("?") ? "&" : "?") + "v=" + Date.now());
