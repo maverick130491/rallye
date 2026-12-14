@@ -41,9 +41,17 @@
   .profile .head { display: flex; justify-content: space-between; color: var(--muted); font-size: .8rem; }
   .profile canvas { width: 100%; height: 170px; display: block; margin-top: 6px; touch-action: pan-y; }
   .msg { color: var(--muted); padding: 24px 0; text-align: center; }
-  .waiting { background: var(--panel); border-radius: 14px; padding: 48px 24px; text-align: center; }
+  .mapbox { position: relative; }
+  /* Vor dem Start: Karte grau im Hintergrund, Hinweis darüber */
+  #map.grey .leaflet-tile-pane { filter: grayscale(1) invert(1) brightness(.55) contrast(.9); }
+  #map.grey .leaflet-control-zoom { display: none; }
+  .waiting { position: absolute; inset: 0; z-index: 500; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 24px; text-align: center; pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,.75) 0%, rgba(0,0,0,.35) 60%, rgba(0,0,0,.15) 100%);
+    border-radius: 14px; }
   .waiting .flag { font-size: 2.5rem; color: var(--amber); }
-  .waiting p { font-size: 1.15rem; line-height: 1.5; margin: 12px auto 0; max-width: 34em; }
+  .waiting p { font-size: 1.15rem; line-height: 1.5; margin: 12px auto 0; max-width: 30em;
+    text-shadow: 0 1px 4px #000; }
   @media (max-width: 520px) { #map { height: 300px; } .stat .v { font-size: 1.3rem; } }
 </style>
 </head>
@@ -52,15 +60,17 @@
   <header><h1 id="title">Etappen</h1><span class="stand" id="stand"></span></header>
   <div class="days" id="days"></div>
   <div class="hint" id="hint" hidden>Tippen schaltet einen Tag an oder aus – so lassen sich Tage kombinieren.</div>
+  <div class="mapbox">
   <div id="map"></div>
+  <div class="waiting" id="waiting" hidden>
+    <div class="flag">🏁</div>
+    <p>Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.</p>
+  </div>
+  </div>
   <div class="stats" id="stats"></div>
   <div class="profile" id="profileBox">
     <div class="head"><span>Höhenprofil (GPS-Höhe)</span><span id="profileInfo"></span></div>
     <canvas id="profile"></canvas>
-  </div>
-  <div class="waiting" id="waiting" hidden>
-    <div class="flag">🏁</div>
-    <p>Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.</p>
   </div>
   <div class="msg" id="msg" hidden></div>
 </div>
@@ -337,8 +347,15 @@ function onProfileLeave() {
 
 /** Vor dem Start der Rallye: nur der Hinweis, keine Karte und keine leeren Kennzahlen */
 function showWaiting() {
-  for (const id of ["days", "hint", "map", "stats", "profileBox"]) $(id).hidden = true;
+  for (const id of ["days", "hint", "stats", "profileBox"]) $(id).hidden = true;
   $("waiting").hidden = false;
+  $("map").classList.add("grey");
+  // Karte nur als Hintergrund: nicht verschiebbar, Ausschnitt per ?karte=Breite,Länge,Zoom
+  map.dragging.disable(); map.scrollWheelZoom.disable(); map.doubleClickZoom.disable();
+  map.touchZoom.disable(); map.boxZoom.disable(); map.keyboard.disable();
+  const v = (params.get("karte") || "").split(",").map(Number);
+  if (v.length === 3 && v.every(isFinite)) map.setView([v[0], v[1]], v[2], { animate: false });
+  else map.setView([60, 13], 4, { animate: false });
   if (TITLE) $("title").textContent = TITLE;
 }
 
@@ -380,6 +397,17 @@ async function init() {
   }
 }
 init();
+
+// Höhe an die einbettende Seite melden, damit das iframe sich anpassen kann (siehe LIESMICH.md)
+if (window.parent !== window) {
+  let lastH = 0;
+  const report = () => {
+    const h = Math.ceil(document.querySelector(".wrap").getBoundingClientRect().height);
+    if (h !== lastH) { lastH = h; window.parent.postMessage({ type: "etappen-height", height: h }, "*"); }
+  };
+  new ResizeObserver(report).observe(document.querySelector(".wrap"));
+  window.addEventListener("load", report);
+}
 </script>
 </body>
 </html>

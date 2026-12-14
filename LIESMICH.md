@@ -14,8 +14,8 @@ Höhenprofil. Fährt man mit der Maus oder dem Finger über das Profil, zeigt ei
 
 Alle Dateien müssen zusammen in **einem Ordner auf einem Webspace** liegen (z. B. `…/rallye/`).
 
-Solange noch keine `rallye.gpx` hochgeladen ist (oder sie noch keinen Tag enthält), zeigt das Widget statt
-Karte und Zahlen: „Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.“
+Solange noch keine `rallye.gpx` hochgeladen ist (oder sie noch keinen Tag enthält), zeigt das Widget eine graue
+Karte (Skandinavien) mit dem Hinweis „Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.“
 
 ## Jeden Abend aktualisieren
 
@@ -27,17 +27,28 @@ Jeder Tag der Rallye ist in der Datei ein eigener Track; das Widget erkennt die 
 
 ## Einbinden in die Webseite
 
-Im Baukasten ein **HTML-Element** einfügen und diesen Code hineinkopieren (Adresse anpassen):
+Im Baukasten ein **HTML-Element** einfügen und diesen Code hineinkopieren. Das kleine Skript passt die
+Höhe des Fensters automatisch an den Inhalt an (vor dem Start klein, mit Karte und Profil groß):
 
 ```html
-<iframe src="https://DEINE-DOMAIN.de/rallye/index.html"
-        style="width:100%; height:1100px; border:0; border-radius:12px; background:#000"
-        loading="lazy" title="Rallye-Etappen"></iframe>
+<iframe id="etappen-widget" src="https://maverick130491.github.io/rallye/?titel=Viking%20Sun%2027"
+        style="width:100%; height:490px; border:0; border-radius:12px; background:#000"
+        title="Rallye-Etappen"></iframe>
+<script>
+  window.addEventListener("message", function (e) {
+    if (e.origin === "https://maverick130491.github.io" && e.data && e.data.type === "etappen-height") {
+      document.getElementById("etappen-widget").style.height = e.data.height + "px";
+    }
+  });
+</script>
 ```
+
+Lässt der Baukasten kein Skript zu, bleibt die Höhe aus `height:` fest (vor dem Start ca. 490px, mit Daten ca. 900–1100px).
 
 Einstellungen über die Adresse:
 - `index.html?titel=Viking%20Sun%2027` – eigener Titel statt des Rallye-Namens aus der Datei
 - `index.html?gpx=andere-datei.gpx` – anderer Dateiname
+- `index.html?karte=60,13,4` – Kartenausschnitt vor dem Start (Breite, Länge, Zoom)
 
 ## Datenschutz – bitte beachten
 
