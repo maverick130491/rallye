@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Etappen</title>
+<link rel="stylesheet" href="leaflet/leaflet.css">
+<style>
+  /* Etappenbuch-Widget: dunkel wie die App, Akzent Amber */
+  :root {
+    --bg: #000; --panel: #1E1E1E; --panel2: #2A2A2A; --text: #fff; --muted: #B0B0B0; --amber: #FFC400;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  header h1 { margin: 0; font-size: 1.35rem; color: var(--amber); }
+  header .stand { color: var(--muted); font-size: .85rem; }
+  .days { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { border: 1px solid #555; background: var(--panel); color: var(--text); border-radius: 999px;
+    padding: 8px 14px; font-size: .95rem; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+    min-height: 40px; user-select: none; }
+  .chip .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .chip.on { background: #3A2E00; border-color: var(--amber); }
+  .chip:not(.on) .dot { opacity: .35; }
+  .chip small { color: var(--muted); }
+  .hint { color: var(--muted); font-size: .8rem; margin-top: -4px; }
+  #map { height: 420px; border-radius: 14px; background: #2A2D31; }
+  /* OSM-Kacheln dunkel einfärben, passend zur App */
+  #map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) saturate(.6); }
+  .leaflet-container { font: inherit; }
+  .leaflet-control-attribution { background: rgba(0,0,0,.6) !important; color: #ccc !important; }
+  .leaflet-control-attribution a { color: var(--amber) !important; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+  .stat { background: var(--panel); border-radius: 14px; padding: 10px 14px; }
+  .stat .l { color: var(--muted); font-size: .8rem; }
+  .stat .v { font-size: 1.6rem; font-weight: 700; margin-top: 2px; white-space: nowrap; }
+  .profile { background: var(--panel); border-radius: 14px; padding: 10px 14px; }
+  .profile .head { display: flex; justify-content: space-between; color: var(--muted); font-size: .8rem; }
+  .profile canvas { width: 100%; height: 170px; display: block; margin-top: 6px; touch-action: pan-y; }
+  .msg { color: var(--muted); padding: 24px 0; text-align: center; }
+  .waiting { background: var(--panel); border-radius: 14px; padding: 48px 24px; text-align: center; }
+  .waiting .flag { font-size: 2.5rem; color: var(--amber); }
+  .waiting p { font-size: 1.15rem; line-height: 1.5; margin: 12px auto 0; max-width: 34em; }
+  @media (max-width: 520px) { #map { height: 300px; } .stat .v { font-size: 1.3rem; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1 id="title">Etappen</h1><span class="stand" id="stand"></span></header>
+  <div class="days" id="days"></div>
+  <div class="hint" id="hint" hidden>Tippen schaltet einen Tag an oder aus – so lassen sich Tage kombinieren.</div>
+  <div id="map"></div>
+  <div class="stats" id="stats"></div>
+  <div class="profile" id="profileBox">
+    <div class="head"><span>Höhenprofil (GPS-Höhe)</span><span id="profileInfo"></span></div>
+    <canvas id="profile"></canvas>
+  </div>
+  <div class="waiting" id="waiting" hidden>
+    <div class="flag">🏁</div>
+    <p>Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.</p>
+  </div>
+  <div class="msg" id="msg" hidden></div>
+</div>
+<script src="leaflet/leaflet.js"></script>
+<script>
+"use strict";
+/*
+ * Etappenbuch-Widget: liest die GPX-Datei „Gesamte Rallye“ aus der App (jeder Tag ist ein <trk>)
+ * und zeigt wählbare Tage auf der Karte mit Kennzahlen und Höhenprofil.
+ * Einstellungen per Adresse: index.html?gpx=rallye.gpx&titel=Meine%20Rallye
+ */
+const params = new URLSearchParams(location.search);
+const GPX_URL = params.get("gpx") || "rallye.gpx";
+const TITLE = params.get("titel");
+
+// Tagesfarben wie in der App (DayColors)
+const COLORS = ["#FFC400", "#00E5FF", "#FF4081", "#76FF03", "#FF9100", "#B388FF", "#FFFFFF", "#18FFFF", "#FFEA00", "#FF6E40"];
+const colorFor = n => COLORS[((n - 1) % COLORS.length + COLORS.length) % COLORS.length];
+
+const fmt1 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const fmt0 = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
+const $ = id => document.getElementById(id);
+
+let days = [];          // { number, name, date, color, segments: [[{lat,lon,ele,t}]], stats }
+let selected = new Set();
+let map, layers = [], hoverMarker = null;
+let profilePts = [];    // für das Profil: { d, ele, lat, lon, color }
+
+// ---- GPX lesen ----
+function parseGpx(text) {
+  const xml = new DOMParser().parseFromString(text, "application/xml");
+  if (xml.querySelector("parsererror")) throw new Error("GPX-Datei ist nicht lesbar");
+  const byLocal = (el, name) => Array.from(el.getElementsByTagNameNS("*", name));
+  const child = (el, name) => byLocal(el, name).find(c => c.parentNode === el);
+  const meta = byLocal(xml, "metadata")[0];
+  const rallyName = meta && child(meta, "name") ? child(meta, "name").textContent : "";
+  const metaTime = meta && child(meta, "time") ? new Date(child(meta, "time").textContent) : null;
+  const trks = byLocal(xml, "trk");
+  const result = trks.map((trk, i) => {
+    const name = child(trk, "name") ? child(trk, "name").textContent : `Tag ${i + 1}`;
+    const numEl = child(trk, "number");
+    const m = /Tag\s*(\d+)/i.exec(name);
+    const number = numEl ? parseInt(numEl.textContent, 10) : (m ? parseInt(m[1], 10) : i + 1);
+    const segments = byLocal(trk, "trkseg").map(seg => byLocal(seg, "trkpt").map(p => {
+      const e = child(p, "ele"), t = child(p, "time");
+      return { lat: +p.getAttribute("lat"), lon: +p.getAttribute("lon"),
+               ele: e ? +e.textContent : null, t: t ? Date.parse(t.textContent) : null };
+    }).filter(p => isFinite(p.lat) && isFinite(p.lon))).filter(s => s.length > 0);
+    const first = segments.length ? segments[0][0] : null;
+    return { number, name, date: first && first.t ? new Date(first.t) : null, color: colorFor(number), segments };
+  }).filter(d => d.segments.length > 0).sort((a, b) => a.number - b.number);
+  result.forEach(d => d.stats = dayStats(d));
+  return { rallyName, metaTime, days: result };
+}
+
+// ---- Rechnen ----
+function dist(a, b) {
+  const R = 6371008.8, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** Strecke, Fahrzeit (Zeit zwischen Punkten eines Segments, Lücken > 5 min zählen nicht), Höhen */
+function dayStats(day) {
+  let m = 0, ms = 0;
+  const eles = [];
+  for (const seg of day.segments) {
+    for (let i = 1; i < seg.length; i++) {
+      const d = dist(seg[i - 1], seg[i]);
+      m += d;
+      const dt = seg[i].t != null && seg[i - 1].t != null ? seg[i].t - seg[i - 1].t : 0;
+      if (dt > 0 && dt < 5 * 60 * 1000) ms += dt;
+    }
+    eles.push(seg.filter(p => p.ele != null).map(p => p.ele));
+  }
+  return { m, ms, ...elevationStats(eles) };
+}
+
+/** Höhenmeter bergauf/bergab mit Glättung und 3-m-Schwelle (gegen GPS-Rauschen) */
+function elevationStats(segs) {
+  let up = 0, down = 0, max = -Infinity, min = Infinity;
+  for (const raw of segs) {
+    if (raw.length < 2) continue;
+    const k = 5, s = raw.map((_, i) => {
+      let sum = 0, n = 0;
+      for (let j = Math.max(0, i - k); j <= Math.min(raw.length - 1, i + k); j++) { sum += raw[j]; n++; }
+      return sum / n;
+    });
+    let ref = s[0];
+    for (const v of s) {
+      max = Math.max(max, v); min = Math.min(min, v);
+      if (v - ref >= 3) { up += v - ref; ref = v; } else if (ref - v >= 3) { down += ref - v; ref = v; }
+    }
+  }
+  return { up, down, max: isFinite(max) ? max : null, min: isFinite(min) ? min : null };
+}
+
+function duration(ms) {
+  const min = Math.round(ms / 60000);
+  return `${Math.floor(min / 60)}:${String(min % 60).padStart(2, "0")}`;
+}
+
+// ---- Anzeige ----
+function buildChips() {
+  const box = $("days");
+  box.innerHTML = "";
+  const all = document.createElement("button");
+  all.className = "chip";
+  all.textContent = "Alle Tage";
+  all.onclick = () => { selected = new Set(days.map(d => d.number)); update(); };
+  box.appendChild(all);
+  for (const d of days) {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.dataset.n = d.number;
+    const date = d.date ? d.date.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" }) : "";
+    b.innerHTML = `<span class="dot" style="background:${d.color}"></span>Tag ${d.number}` + (date ? ` <small>${date}</small>` : "");
+    b.title = d.name;
+    b.onclick = () => {
+      if (selected.has(d.number)) selected.delete(d.number); else selected.add(d.number);
+      update();
+    };
+    box.appendChild(b);
+  }
+  $("hint").hidden = days.length < 2;
+}
+
+function update() {
+  const sel = days.filter(d => selected.has(d.number));
+  document.querySelectorAll(".chip[data-n]").forEach(b => b.classList.toggle("on", selected.has(+b.dataset.n)));
+  document.querySelector(".chip:not([data-n])").classList.toggle("on", sel.length === days.length && days.length > 0);
+  drawMap(sel);
+  drawStats(sel);
+  buildProfile(sel);
+  drawProfile();
+}
+
+function drawMap(sel) {
+  layers.forEach(l => l.remove());
+  layers = [];
+  if (!sel.length) return;
+  const bounds = L.latLngBounds([]);
+  for (const d of sel) {
+    for (const seg of d.segments) {
+      const ll = seg.map(p => [p.lat, p.lon]);
+      layers.push(L.polyline(ll, { color: "#000", weight: 7, opacity: .6 }).addTo(map));
+      layers.push(L.polyline(ll, { color: d.color, weight: 4, opacity: 1 }).addTo(map).bindTooltip(d.name, { sticky: true }));
+      ll.forEach(x => bounds.extend(x));
+    }
+  }
+  const first = sel[0].segments[0][0];
+  const lastSeg = sel[sel.length - 1].segments.at(-1);
+  const last = lastSeg.at(-1);
+  layers.push(L.circleMarker([first.lat, first.lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#00E676", fillOpacity: 1 }).addTo(map).bindTooltip("Start"));
+  layers.push(L.circleMarker([last.lat, last.lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#000", fillOpacity: 1 }).addTo(map).bindTooltip("Ziel"));
+  if (bounds.isValid()) map.fitBounds(bounds, { padding: [24, 24], animate: false });
+}
+
+function drawStats(sel) {
+  const box = $("stats");
+  if (!sel.length) { box.innerHTML = `<div class="stat"><div class="l">Auswahl</div><div class="v">–</div></div>`; return; }
+  const m = sel.reduce((a, d) => a + d.stats.m, 0);
+  const ms = sel.reduce((a, d) => a + d.stats.ms, 0);
+  const up = sel.reduce((a, d) => a + d.stats.up, 0);
+  const maxes = sel.map(d => d.stats.max).filter(v => v != null);
+  const items = [
+    ["Strecke", `${fmt1.format(m / 1000)} km`],
+    ["Fahrzeit", `${duration(ms)} h`],
+    ["Ø Tempo", ms > 0 ? `${fmt0.format(m / 1000 / (ms / 3600000))} km/h` : "–"],
+    ["Bergauf", `${fmt0.format(up)} m`],
+    ["Höchster Punkt", maxes.length ? `${fmt0.format(Math.max(...maxes))} m` : "–"],
+  ];
+  if (sel.length > 1) items.unshift(["Tage", String(sel.length)]);
+  box.innerHTML = items.map(([l, v]) => `<div class="stat"><div class="l">${l}</div><div class="v">${v}</div></div>`).join("");
+}
+
+function buildProfile(sel) {
+  profilePts = [];
+  let total = 0;
+  for (const d of sel) {
+    for (const seg of d.segments) {
+      let prev = null;
+      for (const p of seg) {
+        if (prev) total += dist(prev, p);
+        prev = p;
+        if (p.ele != null) profilePts.push({ d: total, ele: p.ele, lat: p.lat, lon: p.lon, color: d.color, day: d.number });
+      }
+    }
+  }
+  // Glätten wie bei den Höhenmetern
+  const k = 5, raw = profilePts.map(p => p.ele);
+  profilePts.forEach((p, i) => {
+    let s = 0, n = 0;
+    for (let j = Math.max(0, i - k); j <= Math.min(raw.length - 1, i + k); j++) { s += raw[j]; n++; }
+    p.ele = s / n;
+  });
+  $("profileBox").hidden = profilePts.length < 2;
+}
+
+let hoverIndex = -1;
+function drawProfile() {
+  const cv = $("profile");
+  if (profilePts.length < 2) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const c = cv.getContext("2d");
+  c.scale(dpr, dpr);
+  c.clearRect(0, 0, w, h);
+  const padL = 44, padB = 20, padT = 6, padR = 6;
+  const minE = Math.min(...profilePts.map(p => p.ele)), maxE = Math.max(...profilePts.map(p => p.ele));
+  const range = Math.max(maxE - minE, 20), total = profilePts.at(-1).d || 1;
+  const x = d => padL + d / total * (w - padL - padR);
+  const y = e => h - padB - (e - minE) / range * (h - padB - padT);
+  $("profileInfo").textContent = `${fmt0.format(minE)}–${fmt0.format(maxE)} m`;
+  // Achsenbeschriftung
+  c.fillStyle = "#888"; c.font = "11px system-ui, sans-serif";
+  c.fillText(`${fmt0.format(maxE)} m`, 0, padT + 10);
+  c.fillText(`${fmt0.format(minE)} m`, 0, h - padB);
+  c.fillText("0 km", padL, h - 4);
+  const end = `${fmt0.format(total / 1000)} km`;
+  c.fillText(end, w - padR - c.measureText(end).width, h - 4);
+  // Fläche je Tag in Tagesfarbe
+  let start = 0;
+  for (let i = 1; i <= profilePts.length; i++) {
+    if (i < profilePts.length && profilePts[i].day === profilePts[start].day) continue;
+    const part = profilePts.slice(start, i);
+    const col = part[0].color;
+    c.beginPath();
+    c.moveTo(x(part[0].d), h - padB);
+    part.forEach(p => c.lineTo(x(p.d), y(p.ele)));
+    c.lineTo(x(part.at(-1).d), h - padB);
+    c.closePath();
+    c.globalAlpha = .25; c.fillStyle = col; c.fill();
+    c.globalAlpha = 1;
+    c.beginPath();
+    part.forEach((p, j) => j ? c.lineTo(x(p.d), y(p.ele)) : c.moveTo(x(p.d), y(p.ele)));
+    c.strokeStyle = col; c.lineWidth = 2; c.stroke();
+    start = i;
+  }
+  if (hoverIndex >= 0 && hoverIndex < profilePts.length) {
+    const p = profilePts[hoverIndex];
+    c.strokeStyle = "#fff"; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x(p.d), padT); c.lineTo(x(p.d), h - padB); c.stroke();
+    const label = `${fmt1.format(p.d / 1000)} km · ${fmt0.format(p.ele)} m`;
+    c.font = "bold 12px system-ui, sans-serif";
+    const tw = c.measureText(label).width;
+    const lx = Math.min(Math.max(x(p.d) - tw / 2, padL), w - padR - tw);
+    c.fillStyle = "rgba(0,0,0,.75)"; c.fillRect(lx - 4, padT, tw + 8, 18);
+    c.fillStyle = "#fff"; c.fillText(label, lx, padT + 13);
+  }
+}
+
+function onProfileMove(ev) {
+  if (profilePts.length < 2) return;
+  const cv = $("profile"), r = cv.getBoundingClientRect();
+  const px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+  const total = profilePts.at(-1).d || 1;
+  const d = (px - 44) / (r.width - 50) * total;
+  let lo = 0, hi = profilePts.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (profilePts[mid].d < d) lo = mid + 1; else hi = mid; }
+  hoverIndex = lo;
+  const p = profilePts[lo];
+  if (!hoverMarker) hoverMarker = L.circleMarker([p.lat, p.lon], { radius: 7, color: "#000", weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(map);
+  else hoverMarker.setLatLng([p.lat, p.lon]);
+  drawProfile();
+}
+function onProfileLeave() {
+  hoverIndex = -1;
+  if (hoverMarker) { hoverMarker.remove(); hoverMarker = null; }
+  drawProfile();
+}
+
+/** Vor dem Start der Rallye: nur der Hinweis, keine Karte und keine leeren Kennzahlen */
+function showWaiting() {
+  for (const id of ["days", "hint", "map", "stats", "profileBox"]) $(id).hidden = true;
+  $("waiting").hidden = false;
+  if (TITLE) $("title").textContent = TITLE;
+}
+
+// ---- Start ----
+async function init() {
+  map = L.map("map", { zoomControl: true, attributionControl: true });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende',
+  }).addTo(map);
+  map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
+  map.setView([56, 12], 5);
+  const cv = $("profile");
+  cv.addEventListener("mousemove", onProfileMove);
+  cv.addEventListener("touchmove", onProfileMove, { passive: true });
+  cv.addEventListener("touchstart", onProfileMove, { passive: true });
+  cv.addEventListener("mouseleave", onProfileLeave);
+  window.addEventListener("resize", drawProfile);
+  try {
+    // Zeitstempel anhängen, damit Browser die tägliche neue Datei nicht aus dem Cache nehmen
+    const res = await fetch(GPX_URL + (GPX_URL.includes("?") ? "&" : "?") + "v=" + Date.now());
+    // Noch keine Datei hochgeladen: freundlicher Hinweis statt Fehlermeldung
+    if (res.status === 404) return showWaiting();
+    if (!res.ok) throw new Error(`Die Daten konnten gerade nicht geladen werden (${res.status}). Bitte später noch einmal versuchen.`);
+    const data = parseGpx(await res.text());
+    days = data.days;
+    $("title").textContent = TITLE || data.rallyName || "Etappen";
+    if (data.metaTime && !isNaN(data.metaTime)) {
+      $("stand").textContent = "Stand: " + data.metaTime.toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) + " Uhr";
+    }
+    if (!days.length) return showWaiting();
+    selected = new Set(days.map(d => d.number));
+    buildChips();
+    update();
+  } catch (e) {
+    $("msg").hidden = false;
+    $("msg").textContent = e.message;
+    $("profileBox").hidden = true;
+  }
+}
+init();
+</script>
+</body>
+</html>
