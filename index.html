@@ -52,7 +52,16 @@
   .waiting .flag { font-size: 2.5rem; color: var(--amber); }
   .waiting p { font-size: 1.15rem; line-height: 1.5; margin: 12px auto 0; max-width: 30em;
     text-shadow: 0 1px 4px #000; }
-  @media (max-width: 520px) { #map { height: 300px; } .stat .v { font-size: 1.3rem; } }
+  /* Countdown bis zum Start */
+  .countdown { display: flex; gap: 10px; justify-content: center; margin-top: 14px; }
+  .countdown div { background: rgba(30,30,30,.85); border: 1px solid #444; border-radius: 12px;
+    min-width: 74px; padding: 8px 6px 6px; }
+  .countdown b { display: block; font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .countdown span { color: var(--muted); font-size: .75rem; }
+  .waiting .when { color: var(--muted); font-size: .95rem; margin-top: 10px; text-shadow: 0 1px 4px #000; }
+  @media (max-width: 520px) { #map { height: 300px; } .stat .v { font-size: 1.3rem; }
+    .countdown { gap: 6px; } .countdown div { min-width: 58px; } .countdown b { font-size: 1.5rem; }
+    .waiting p { font-size: 1rem; } }
 </style>
 </head>
 <body>
@@ -64,7 +73,14 @@
   <div id="map"></div>
   <div class="waiting" id="waiting" hidden>
     <div class="flag">🏁</div>
-    <p>Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.</p>
+    <p id="waitText">Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.</p>
+    <div class="countdown" id="countdown" hidden>
+      <div><b id="cdD">0</b><span>Tage</span></div>
+      <div><b id="cdH">00</b><span>Stunden</span></div>
+      <div><b id="cdM">00</b><span>Minuten</span></div>
+      <div><b id="cdS">00</b><span>Sekunden</span></div>
+    </div>
+    <div class="when" id="when" hidden></div>
   </div>
   </div>
   <div class="stats" id="stats"></div>
@@ -84,10 +100,11 @@
  */
 const params = new URLSearchParams(location.search);
 // Einstellungen: Adresse (?titel=…) geht vor config.json, config.json vor den Vorgaben
-let GPX_URL = "rallye.gpx", TITLE = null, KARTE = "";
+let GPX_URL = "rallye.gpx", TITLE = null, KARTE = "", START = null;
 
 // Tagesfarben wie in der App (DayColors)
-const COLORS = ["#FFC400", "#00E5FF", "#FF4081", "#76FF03", "#FF9100", "#B388FF", "#FFFFFF", "#18FFFF", "#FFEA00", "#FF6E40"];
+// Bewusst kein Gelb/Orange/Beige: so sind auf der Karte die Straßen eingefärbt
+const COLORS = ["#00E5FF", "#FF4081", "#76FF03", "#B388FF", "#FFFFFF", "#FF1744", "#1DE9B6", "#448AFF", "#E040FB", "#FF8A80"];
 const colorFor = n => COLORS[((n - 1) % COLORS.length + COLORS.length) % COLORS.length];
 
 const fmt1 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -357,6 +374,32 @@ function showWaiting() {
   if (v.length === 3 && v.every(isFinite)) map.setView([v[0], v[1]], v[2], { animate: false });
   else map.setView([60, 13], 4, { animate: false });
   if (TITLE) $("title").textContent = TITLE;
+  startCountdown();
+}
+
+/** Countdown bis zum Rallyebeginn (config.json "start"); danach wieder der Hinweis */
+function startCountdown() {
+  const start = START ? new Date(START) : null;
+  if (!start || isNaN(start)) return;
+  $("when").textContent = "Start: " + start.toLocaleString("de-DE", { weekday: "long", day: "numeric",
+    month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) + " Uhr";
+  const two = n => String(n).padStart(2, "0");
+  const tick = () => {
+    const left = start - Date.now();
+    const running = left > 0;
+    $("countdown").hidden = !running;
+    $("when").hidden = !running;
+    $("waitText").textContent = running ? "Noch bis zum Start der Rallye"
+      : "Die Rallye ist gestartet – die ersten Daten folgen in Kürze.";
+    if (!running) { clearInterval(timer); return; }
+    const sec = Math.floor(left / 1000);
+    $("cdD").textContent = Math.floor(sec / 86400);
+    $("cdH").textContent = two(Math.floor(sec / 3600) % 24);
+    $("cdM").textContent = two(Math.floor(sec / 60) % 60);
+    $("cdS").textContent = two(sec % 60);
+  };
+  const timer = setInterval(tick, 1000);
+  tick();
 }
 
 // ---- Start ----
@@ -383,6 +426,7 @@ async function init() {
   GPX_URL = params.get("gpx") || cfg.gpx || "rallye.gpx";
   TITLE = params.get("titel") || cfg.titel || null;
   KARTE = params.get("karte") || cfg.karte || "";
+  START = params.get("start") || cfg.start || null;
   try {
     // Zeitstempel anhängen, damit Browser die tägliche neue Datei nicht aus dem Cache nehmen
     const res = await fetch(GPX_URL + (GPX_URL.includes("?") ? "&" : "?") + "v=" + Date.now());

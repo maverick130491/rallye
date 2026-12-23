@@ -15,7 +15,10 @@ Höhenprofil. Fährt man mit der Maus oder dem Finger über das Profil, zeigt ei
 Alle Dateien müssen zusammen in **einem Ordner auf einem Webspace** liegen (z. B. `…/rallye/`).
 
 Solange noch keine `rallye.gpx` hochgeladen ist (oder sie noch keinen Tag enthält), zeigt das Widget eine graue
-Karte (Skandinavien) mit dem Hinweis „Sobald die Rallye startet, können wir die ersten Daten zur Verfügung stellen.“
+Karte (Skandinavien). Steht in `config.json` ein `start`, läuft darüber ein **Countdown** (Tage, Stunden, Minuten,
+Sekunden) bis zum Rallyebeginn; ist der Zeitpunkt vorbei, steht dort „Die Rallye ist gestartet – die ersten Daten
+folgen in Kürze.“ Ohne `start` erscheint der Hinweis „Sobald die Rallye startet, können wir die ersten Daten zur
+Verfügung stellen.“
 
 ## Jeden Abend aktualisieren
 
@@ -42,12 +45,15 @@ GitHub – Änderungen am Widget brauchen **keinen neuen Einbau-Code**.
 ```json
 {
   "titel": "Viking Sun 27",
-  "karte": "60,13,4"
+  "karte": "60,13,4",
+  "start": "2027-06-20T08:00:00+02:00"
 }
 ```
 
 - `titel` – Überschrift (fehlt er, gilt der Rallye-Name aus der GPX-Datei)
 - `karte` – Kartenausschnitt vor dem Start: Breite, Länge, Zoom
+- `start` – Rallyebeginn für den Countdown: Datum, `T`, Uhrzeit und Zeitzone (`+02:00` = deutsche Sommerzeit,
+  `+01:00` = Winterzeit). Fehlt er, gibt es keinen Countdown.
 - `gpx` – anderer Dateiname statt `rallye.gpx` (selten nötig)
 
 Zum Testen geht dasselbe auch per Adresse, z. B. `index.html?gpx=beispiel.gpx` (Testdaten).
